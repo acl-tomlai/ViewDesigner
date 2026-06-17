@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "power-platform": {
+      "type": "stdio",
+      "command": "pac",
+      "args": [
+        "copilot",
+        "mcp",
+        "--run"
+      ],
+      "env": {}
+    }
+  }
+}

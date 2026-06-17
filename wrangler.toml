@@ -1,0 +1,12 @@
+# Cloudflare Pages configuration.
+#
+# The static SPA is built to ./dist by `npm run build`; the auth/proxy logic
+# lives in ./functions/_middleware.ts and is picked up automatically by Pages.
+#
+# Set the encryption secret once (never commit it):
+#   npx wrangler pages secret put SESSION_SECRET
+# or in the dashboard: Pages → your project → Settings → Variables and Secrets.
+
+name = "dataverse-view-designer"
+pages_build_output_dir = "dist"
+compatibility_date = "2024-11-01"

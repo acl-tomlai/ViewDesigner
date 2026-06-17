@@ -1,0 +1,436 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { DataverseClient } from './api/dataverse'
+import {
+  disconnect,
+  getConnection,
+  setImpersonation,
+  type ActingUser,
+  type ConnectionState,
+} from './api/connection'
+import type { AttributeInfo, TableInfo, ViewInfo } from './types'
+import { formatXml, isValidXml } from './utils/viewXml'
+import ConnectForm from './components/ConnectForm'
+import XmlEditor from './components/XmlEditor'
+import ColumnManager from './components/ColumnManager'
+import ImpersonationPicker from './components/ImpersonationPicker'
+
+const defaultUrl = (import.meta.env.VITE_DATAVERSE_URL as string) || ''
+
+type Tab = 'columns' | 'fetch' | 'layout'
+
+function Designer({
+  connection,
+  onDisconnect,
+}: {
+  connection: ConnectionState
+  onDisconnect: () => void
+}) {
+  const client = useMemo(() => new DataverseClient(), [])
+
+  const [tables, setTables] = useState<TableInfo[]>([])
+  const [tableName, setTableName] = useState('')
+  const [views, setViews] = useState<ViewInfo[]>([])
+  const [viewId, setViewId] = useState('')
+  const [attributes, setAttributes] = useState<AttributeInfo[]>([])
+
+  const [fetchXml, setFetchXml] = useState('')
+  const [layoutXml, setLayoutXml] = useState('')
+  const [original, setOriginal] = useState({ fetchXml: '', layoutXml: '' })
+
+  const [acting, setActing] = useState<ActingUser | null>(
+    connection.impersonation ?? null,
+  )
+
+  const [tab, setTab] = useState<Tab>('columns')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+  // Bumped on reload so the ColumnManager remounts and re-reads the fresh XML.
+  const [reloadKey, setReloadKey] = useState(0)
+
+  const table = tables.find((t) => t.logicalName === tableName) ?? null
+  const view = views.find((v) => v.id === viewId) ?? null
+  const dirty =
+    fetchXml !== original.fetchXml || layoutXml !== original.layoutXml
+
+  const run = useCallback(async (fn: () => Promise<void>) => {
+    setError('')
+    setLoading(true)
+    try {
+      await fn()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    run(async () => setTables(await client.getTables()))
+  }, [client, run])
+
+  const onSelectTable = (logical: string) => {
+    setTableName(logical)
+    setViewId('')
+    setViews([])
+    setFetchXml('')
+    setLayoutXml('')
+    setStatus('')
+    if (!logical) return
+    run(async () => {
+      const [v, a] = await Promise.all([
+        client.getViews(logical),
+        client.getAttributes(logical),
+      ])
+      setViews(v)
+      setAttributes(a)
+    })
+  }
+
+  const onSelectView = (id: string) => {
+    setViewId(id)
+    setStatus('')
+    const v = views.find((x) => x.id === id)
+    if (!v) return
+    const f = formatXml(v.fetchXml)
+    const l = formatXml(v.layoutXml)
+    setFetchXml(f)
+    setLayoutXml(l)
+    setOriginal({ fetchXml: f, layoutXml: l })
+  }
+
+  // Switching the impersonated user changes which tables, views and personal
+  // (userquery) views are visible, so reset the selection and reload tables
+  // under the new identity.
+  const onActAs = (user: ActingUser | null) =>
+    run(async () => {
+      const saved = await setImpersonation(user)
+      setActing(saved)
+      setTableName('')
+      setViewId('')
+      setViews([])
+      setAttributes([])
+      setFetchXml('')
+      setLayoutXml('')
+      setOriginal({ fetchXml: '', layoutXml: '' })
+      setStatus(
+        saved ? `Now acting as ${saved.userName}.` : 'Now acting as the app user.',
+      )
+      setTables(await client.getTables())
+    })
+
+  const reloadView = () =>
+    run(async () => {
+      if (!view) return
+      if (
+        dirty &&
+        !window.confirm(
+          'Reloading will discard your unsaved changes and fetch the latest version from Dataverse. Continue?',
+        )
+      ) {
+        return
+      }
+      const fresh = await client.getView(view.id, view.kind)
+      const f = formatXml(fresh.fetchXml)
+      const l = formatXml(fresh.layoutXml)
+      setFetchXml(f)
+      setLayoutXml(l)
+      setOriginal({ fetchXml: f, layoutXml: l })
+      setViews((prev) => prev.map((x) => (x.id === fresh.id ? fresh : x)))
+      setReloadKey((k) => k + 1)
+      setStatus('Reloaded latest version from Dataverse.')
+    })
+
+  const copyView = () =>
+    run(async () => {
+      if (!view || !table) return
+      if (!isValidXml(fetchXml) || !isValidXml(layoutXml)) {
+        throw new Error('Fix invalid XML before copying.')
+      }
+      const name = window.prompt(
+        'Name for the new view:',
+        `Copy of ${view.name}`,
+      )
+      if (!name) return
+
+      const newId = await client.createView({
+        name,
+        returnedTypeCode: view.returnedTypeCode,
+        fetchXml,
+        layoutXml,
+        kind: view.kind,
+        queryType: view.queryType,
+      })
+
+      if (view.kind === 'system') await client.publishEntity(table.logicalName)
+
+      // Refresh the list so the new view shows, then select it.
+      const refreshed = await client.getViews(table.logicalName)
+      setViews(refreshed)
+      const created = refreshed.find((v) => v.id === newId)
+      if (created) {
+        const f = formatXml(created.fetchXml)
+        const l = formatXml(created.layoutXml)
+        setViewId(newId)
+        setFetchXml(f)
+        setLayoutXml(l)
+        setOriginal({ fetchXml: f, layoutXml: l })
+        setReloadKey((k) => k + 1)
+      }
+      setStatus(`Created new ${view.kind} view "${name}".`)
+    })
+
+  const applyColumns = (f: string, l: string) => {
+    setFetchXml(f)
+    setLayoutXml(l)
+    setStatus('Columns applied to XML — not yet published.')
+  }
+
+  const saveAndPublish = () =>
+    run(async () => {
+      if (!view || !table) return
+      if (!isValidXml(fetchXml)) throw new Error('FetchXML is not valid XML.')
+      if (!isValidXml(layoutXml)) throw new Error('LayoutXML is not valid XML.')
+
+      await client.saveView({ ...view, fetchXml, layoutXml })
+
+      if (view.kind === 'system') {
+        await client.publishEntity(table.logicalName)
+        setStatus(`Saved and published "${view.name}".`)
+      } else {
+        setStatus(`Saved personal view "${view.name}".`)
+      }
+      setOriginal({ fetchXml, layoutXml })
+      setViews((prev) =>
+        prev.map((v) => (v.id === view.id ? { ...v, fetchXml, layoutXml } : v)),
+      )
+    })
+
+  const revert = () => {
+    setFetchXml(original.fetchXml)
+    setLayoutXml(original.layoutXml)
+    setStatus('Reverted to last loaded version.')
+  }
+
+  return (
+    <>
+      <header className="app-header">
+        <div>
+          <h1>Dataverse View Designer</h1>
+          <div className="org">{connection.dataverseUrl}</div>
+        </div>
+        <div className="user-chip">
+          <span className={`badge ${acting ? 'personal' : ''}`}>
+            {acting ? `👤 as ${acting.userName}` : 'app-only'} ·{' '}
+            {connection.tenantId?.slice(0, 8)}…
+          </span>
+          <label className="acting-as-field">
+            <span>Acting as</span>
+            <ImpersonationPicker
+              current={acting}
+              client={client}
+              disabled={loading}
+              onChange={onActAs}
+            />
+          </label>
+          <button onClick={onDisconnect}>Disconnect</button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="banner error-banner">
+          <strong>Error:</strong> {error}
+        </div>
+      )}
+
+      <div className="toolbar">
+        <div className="field">
+          <label>Table</label>
+          <select
+            value={tableName}
+            onChange={(e) => onSelectTable(e.target.value)}
+            disabled={loading && tables.length === 0}
+          >
+            <option value="">
+              {tables.length ? 'Select a table…' : 'Loading tables…'}
+            </option>
+            {tables.map((t) => (
+              <option key={t.logicalName} value={t.logicalName}>
+                {t.displayName} ({t.logicalName})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label>View</label>
+          <select
+            value={viewId}
+            onChange={(e) => onSelectView(e.target.value)}
+            disabled={!tableName}
+          >
+            <option value="">
+              {tableName ? `Select a view… (${views.length})` : 'Pick a table first'}
+            </option>
+            {views.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.kind === 'personal' ? '👤 ' : ''}
+                {v.name}
+                {v.isDefault ? ' (default)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {view && (
+          <div className="field" style={{ minWidth: 0 }}>
+            <label>&nbsp;</label>
+            <div className="row-actions">
+              <button onClick={reloadView} disabled={loading} title="Discard local changes and fetch the latest view from Dataverse">
+                ↻ Reload view
+              </button>
+              <button onClick={copyView} disabled={loading} title="Create a new view from the current FetchXML & layout">
+                ⧉ Copy to new view
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {view ? (
+        <div className="main-grid">
+          <div className="panel">
+            <div className="panel-title">
+              Columns
+              <span className={`badge ${view.kind === 'personal' ? 'personal' : ''}`}>
+                {view.kind}
+              </span>
+            </div>
+            <ColumnManager
+              key={`${view.id}-${reloadKey}`}
+              fetchXml={fetchXml}
+              layoutXml={layoutXml}
+              attributes={attributes}
+              primaryIdAttribute={table?.primaryIdAttribute ?? ''}
+              onApply={applyColumns}
+            />
+          </div>
+
+          <div className="panel">
+            <div className="tabs">
+              <button
+                className={tab === 'columns' ? 'active' : ''}
+                onClick={() => setTab('columns')}
+              >
+                Overview
+              </button>
+              <button
+                className={tab === 'fetch' ? 'active' : ''}
+                onClick={() => setTab('fetch')}
+              >
+                FetchXML {isValidXml(fetchXml) ? '' : '⚠'}
+              </button>
+              <button
+                className={tab === 'layout' ? 'active' : ''}
+                onClick={() => setTab('layout')}
+              >
+                LayoutXML {isValidXml(layoutXml) ? '' : '⚠'}
+              </button>
+            </div>
+
+            {tab === 'columns' && (
+              <div className="panel-body">
+                <p><strong>{view.name}</strong></p>
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Table: {table?.displayName} · Type: {view.kind}
+                  {view.queryType != null ? ` · querytype ${view.queryType}` : ''}
+                  {view.isDefault ? ' · default view' : ''}
+                </p>
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Use the <strong>Columns</strong> panel on the left to change
+                  what's shown, or edit raw XML in the FetchXML / LayoutXML tabs.
+                </p>
+              </div>
+            )}
+            {tab === 'fetch' && (
+              <div className="editor-wrap">
+                <XmlEditor value={fetchXml} onChange={setFetchXml} />
+              </div>
+            )}
+            {tab === 'layout' && (
+              <div className="editor-wrap">
+                <XmlEditor value={layoutXml} onChange={setLayoutXml} />
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="spinner" style={{ padding: 24 }}>
+          {loading
+            ? 'Loading…'
+            : tableName
+              ? 'Select a view to begin.'
+              : 'Select a table to begin.'}
+        </div>
+      )}
+
+      {view && (
+        <div className="statusbar">
+          {dirty && <span className="dirty-dot" title="Unsaved changes" />}
+          <span
+            className={
+              status.startsWith('Saved') || status.startsWith('Reverted')
+                ? 'ok-text'
+                : 'muted'
+            }
+          >
+            {status || (dirty ? 'Unsaved changes' : 'No changes')}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button onClick={revert} disabled={!dirty || loading}>
+            Revert
+          </button>
+          <button
+            className="primary"
+            onClick={saveAndPublish}
+            disabled={!dirty || loading}
+            title={
+              view.kind === 'system'
+                ? 'Save the view and publish the table'
+                : 'Save the personal view'
+            }
+          >
+            {loading ? 'Working…' : view.kind === 'system' ? 'Save & Publish' : 'Save'}
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+export default function App() {
+  const [connection, setConnection] = useState<ConnectionState | null>(null)
+  const [checked, setChecked] = useState(false)
+
+  useEffect(() => {
+    getConnection()
+      .then((c) => setConnection(c.connected ? c : null))
+      .catch(() => setConnection(null))
+      .finally(() => setChecked(true))
+  }, [])
+
+  const handleDisconnect = async () => {
+    await disconnect()
+    setConnection(null)
+  }
+
+  if (!checked) {
+    return <div className="center-screen"><span className="spinner">Loading…</span></div>
+  }
+
+  if (!connection?.connected) {
+    return <ConnectForm defaultUrl={defaultUrl} onConnected={setConnection} />
+  }
+
+  return <Designer connection={connection} onDisconnect={handleDisconnect} />
+}
