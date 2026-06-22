@@ -245,6 +245,11 @@ export class DataverseClient {
     })
   }
 
+  /** Delete a personal view (userquery). System views are not deletable here. */
+  async deletePersonalView(id: string): Promise<void> {
+    await this.request(`/userqueries(${id})`, { method: 'DELETE' })
+  }
+
   /** Publishes a single entity so view changes go live. */
   async publishEntity(logicalName: string): Promise<void> {
     const parameterXml = `<importexportxml><entities><entity>${logicalName}</entity></entities></importexportxml>`

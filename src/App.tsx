@@ -13,6 +13,7 @@ import ConnectForm from './components/ConnectForm'
 import XmlEditor from './components/XmlEditor'
 import ColumnManager from './components/ColumnManager'
 import ImpersonationPicker from './components/ImpersonationPicker'
+import PersonalViewManager from './components/PersonalViewManager'
 
 const defaultUrl = (import.meta.env.VITE_DATAVERSE_URL as string) || ''
 
@@ -47,9 +48,11 @@ function Designer({
   const [status, setStatus] = useState('')
   // Bumped on reload so the ColumnManager remounts and re-reads the fresh XML.
   const [reloadKey, setReloadKey] = useState(0)
+  const [showViewMgr, setShowViewMgr] = useState(false)
 
   const table = tables.find((t) => t.logicalName === tableName) ?? null
   const view = views.find((v) => v.id === viewId) ?? null
+  const personalViews = views.filter((v) => v.kind === 'personal')
   const dirty =
     fetchXml !== original.fetchXml || layoutXml !== original.layoutXml
 
@@ -181,6 +184,49 @@ function Designer({
         `View list refreshed — ${v.length} view${v.length === 1 ? '' : 's'}${
           viewId && dirty ? ' (kept your unsaved changes)' : ''
         }.`,
+      )
+    })
+
+  // Bulk-delete personal views, then refresh the list. Partial failures are
+  // reported rather than aborting the whole batch.
+  const deletePersonalViews = (ids: string[]) =>
+    run(async () => {
+      if (!ids.length) return
+      if (
+        !window.confirm(
+          `Delete ${ids.length} personal view${ids.length === 1 ? '' : 's'}? This cannot be undone.`,
+        )
+      ) {
+        return
+      }
+      const results = await Promise.allSettled(
+        ids.map((id) => client.deletePersonalView(id)),
+      )
+      const failed = results.filter((r) => r.status === 'rejected').length
+      const deleted = ids.length - failed
+
+      const v = await client.getViews(tableName)
+      setViews(v)
+      // Clear the open view if it was one of the deleted ones.
+      if (viewId && !v.some((x) => x.id === viewId)) {
+        setViewId('')
+        setFetchXml('')
+        setLayoutXml('')
+        setOriginal({ fetchXml: '', layoutXml: '' })
+      }
+      setShowViewMgr(false)
+
+      if (deleted === 0) {
+        const first = results.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected',
+        )
+        throw new Error(
+          (first?.reason as Error)?.message ?? 'Failed to delete views.',
+        )
+      }
+      setStatus(
+        `Deleted ${deleted} personal view${deleted === 1 ? '' : 's'}` +
+          (failed ? ` — ${failed} failed.` : '.'),
       )
     })
 
@@ -336,6 +382,16 @@ function Designer({
               >
                 ↻ Refresh views
               </button>
+              {personalViews.length > 0 && (
+                <button
+                  className="danger"
+                  onClick={() => setShowViewMgr(true)}
+                  disabled={loading}
+                  title="Select and delete personal views in bulk"
+                >
+                  🗑 Delete personal views ({personalViews.length})
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -478,6 +534,15 @@ function Designer({
             {loading ? 'Working…' : view.kind === 'system' ? 'Save & Publish' : 'Save'}
           </button>
         </div>
+      )}
+
+      {showViewMgr && (
+        <PersonalViewManager
+          views={personalViews}
+          busy={loading}
+          onDelete={deletePersonalViews}
+          onClose={() => setShowViewMgr(false)}
+        />
       )}
     </>
   )

@@ -175,6 +175,52 @@ select.acting-as { width: auto; max-width: 240px; padding: 4px 6px; font-size: 1
 .muted { color: var(--muted); }
 .spinner { color: var(--muted); padding: 20px; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* --- Modal (bulk personal-view delete) ------------------------------------ */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+}
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  width: min(520px, 92vw);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+}
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-header h2 { font-size: 15px; margin: 0; }
+.modal-body { overflow: auto; padding: 8px 16px; }
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.vm-row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: 14px; }
+.vm-row input { width: auto; }
+.vm-head {
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
 .statusbar {
   display: flex;
   align-items: center;
