@@ -141,6 +141,49 @@ function Designer({
       setStatus('Reloaded latest version from Dataverse.')
     })
 
+  // Re-fetch the view list (and attributes) for the current table so views
+  // created elsewhere in the system show up, and refresh the selected view's
+  // content too when there are no unsaved changes to preserve.
+  const refreshViews = () =>
+    run(async () => {
+      if (!tableName) return
+      const [v, a] = await Promise.all([
+        client.getViews(tableName),
+        client.getAttributes(tableName),
+      ])
+      setViews(v)
+      setAttributes(a)
+
+      if (viewId) {
+        const current = v.find((x) => x.id === viewId)
+        if (!current) {
+          // The previously selected view no longer exists in the system.
+          setViewId('')
+          setFetchXml('')
+          setLayoutXml('')
+          setOriginal({ fetchXml: '', layoutXml: '' })
+          setStatus(
+            `View list refreshed (${v.length}). The selected view no longer exists in Dataverse.`,
+          )
+          return
+        }
+        if (!dirty) {
+          const f = formatXml(current.fetchXml)
+          const l = formatXml(current.layoutXml)
+          setFetchXml(f)
+          setLayoutXml(l)
+          setOriginal({ fetchXml: f, layoutXml: l })
+          setReloadKey((k) => k + 1)
+        }
+      }
+
+      setStatus(
+        `View list refreshed — ${v.length} view${v.length === 1 ? '' : 's'}${
+          viewId && dirty ? ' (kept your unsaved changes)' : ''
+        }.`,
+      )
+    })
+
   const copyView = () =>
     run(async () => {
       if (!view || !table) return
@@ -282,6 +325,21 @@ function Designer({
           </select>
         </div>
 
+        {tableName && (
+          <div className="field" style={{ minWidth: 0 }}>
+            <label>&nbsp;</label>
+            <div className="row-actions">
+              <button
+                onClick={refreshViews}
+                disabled={loading}
+                title="Reload the view list from Dataverse (picks up newly created views) and refresh the selected view when you have no unsaved changes"
+              >
+                ↻ Refresh views
+              </button>
+            </div>
+          </div>
+        )}
+
         {view && (
           <div className="field" style={{ minWidth: 0 }}>
             <label>&nbsp;</label>
@@ -345,6 +403,23 @@ function Designer({
                   Table: {table?.displayName} · Type: {view.kind}
                   {view.queryType != null ? ` · querytype ${view.queryType}` : ''}
                   {view.isDefault ? ' · default view' : ''}
+                </p>
+                <p
+                  className="muted"
+                  style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}
+                >
+                  <span>View ID:</span>
+                  <code style={{ fontSize: 12 }}>{view.id}</code>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(view.id)
+                      setStatus('Copied view ID to clipboard.')
+                    }}
+                    title="Copy view ID to clipboard"
+                    style={{ padding: '2px 8px', fontSize: 12 }}
+                  >
+                    Copy
+                  </button>
                 </p>
                 <p className="muted" style={{ fontSize: 13 }}>
                   Use the <strong>Columns</strong> panel on the left to change
