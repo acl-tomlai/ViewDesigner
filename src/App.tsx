@@ -7,7 +7,13 @@ import {
   type ActingUser,
   type ConnectionState,
 } from './api/connection'
-import type { AttributeInfo, TableInfo, ViewInfo } from './types'
+import type {
+  AttributeInfo,
+  SolutionInfo,
+  TableInfo,
+  ViewInfo,
+  ViewKind,
+} from './types'
 import { formatXml, isValidXml } from './utils/viewXml'
 import ConnectForm from './components/ConnectForm'
 import XmlEditor from './components/XmlEditor'
@@ -32,6 +38,9 @@ function Designer({
   const [tableName, setTableName] = useState('')
   const [views, setViews] = useState<ViewInfo[]>([])
   const [viewId, setViewId] = useState('')
+  const [solutions, setSolutions] = useState<SolutionInfo[]>([])
+  // Unique name of the solution to add system views to on save/copy ('' = none).
+  const [solutionName, setSolutionName] = useState('')
   const [attributes, setAttributes] = useState<AttributeInfo[]>([])
 
   const [fetchXml, setFetchXml] = useState('')
@@ -69,7 +78,14 @@ function Designer({
   }, [])
 
   useEffect(() => {
-    run(async () => setTables(await client.getTables()))
+    run(async () => {
+      const [t, s] = await Promise.all([
+        client.getTables(),
+        client.getSolutions(),
+      ])
+      setTables(t)
+      setSolutions(s)
+    })
   }, [client, run])
 
   const onSelectTable = (logical: string) => {
@@ -230,14 +246,48 @@ function Designer({
       )
     })
 
-  const copyView = () =>
+  const renameView = () =>
+    run(async () => {
+      if (!view || !table) return
+      const input = window.prompt('New view name:', view.name)
+      if (input == null) return
+      const name = input.trim()
+      if (!name || name === view.name) return
+
+      await client.renameView(view, name)
+      // System views need a publish for the new name to go live.
+      if (view.kind === 'system') await client.publishEntity(table.logicalName)
+      setViews((prev) =>
+        prev.map((v) => (v.id === view.id ? { ...v, name } : v)),
+      )
+      setStatus(`Renamed view to "${name}".`)
+    })
+
+  // Add the currently selected system view to the chosen solution without
+  // re-saving its XML.
+  const addToSolution = () =>
+    run(async () => {
+      if (!view) return
+      if (!solutionName) throw new Error('Pick a solution first.')
+      if (view.kind !== 'system') {
+        throw new Error("Personal views can't be added to a solution.")
+      }
+      await client.addViewToSolution(view.id, solutionName)
+      const sol = solutions.find((s) => s.uniqueName === solutionName)
+      setStatus(
+        `Added "${view.name}" to solution "${sol?.friendlyName ?? solutionName}".`,
+      )
+    })
+
+  const copyView = (asKind: ViewKind) =>
     run(async () => {
       if (!view || !table) return
       if (!isValidXml(fetchXml) || !isValidXml(layoutXml)) {
         throw new Error('Fix invalid XML before copying.')
       }
+      const label = asKind === 'personal' ? 'personal view' : 'view'
       const name = window.prompt(
-        'Name for the new view:',
+        `Name for the new ${label}:`,
         `Copy of ${view.name}`,
       )
       if (!name) return
@@ -247,11 +297,20 @@ function Designer({
         returnedTypeCode: view.returnedTypeCode,
         fetchXml,
         layoutXml,
-        kind: view.kind,
-        queryType: view.queryType,
+        kind: asKind,
+        // querytype only applies to system views; personal views ignore it.
+        queryType: asKind === 'system' ? view.queryType : null,
       })
 
-      if (view.kind === 'system') await client.publishEntity(table.logicalName)
+      // Add the new system view to the selected solution before publishing.
+      let note = ''
+      if (solutionName && asKind === 'system') {
+        await client.addViewToSolution(newId, solutionName)
+        const sol = solutions.find((s) => s.uniqueName === solutionName)
+        note = ` Added to solution "${sol?.friendlyName ?? solutionName}".`
+      }
+
+      if (asKind === 'system') await client.publishEntity(table.logicalName)
 
       // Refresh the list so the new view shows, then select it.
       const refreshed = await client.getViews(table.logicalName)
@@ -266,7 +325,7 @@ function Designer({
         setOriginal({ fetchXml: f, layoutXml: l })
         setReloadKey((k) => k + 1)
       }
-      setStatus(`Created new ${view.kind} view "${name}".`)
+      setStatus(`Created new ${asKind} view "${name}".${note}`)
     })
 
   const applyColumns = (f: string, l: string) => {
@@ -283,11 +342,24 @@ function Designer({
 
       await client.saveView({ ...view, fetchXml, layoutXml })
 
+      // Add to the selected solution (system views only — personal views
+      // aren't solution components).
+      let note = ''
+      if (solutionName) {
+        if (view.kind === 'system') {
+          await client.addViewToSolution(view.id, solutionName)
+          const sol = solutions.find((s) => s.uniqueName === solutionName)
+          note = ` Added to solution "${sol?.friendlyName ?? solutionName}".`
+        } else {
+          note = " (Personal views can't be added to a solution.)"
+        }
+      }
+
       if (view.kind === 'system') {
         await client.publishEntity(table.logicalName)
-        setStatus(`Saved and published "${view.name}".`)
+        setStatus(`Saved and published "${view.name}".${note}`)
       } else {
-        setStatus(`Saved personal view "${view.name}".`)
+        setStatus(`Saved personal view "${view.name}".${note}`)
       }
       setOriginal({ fetchXml, layoutXml })
       setViews((prev) =>
@@ -371,6 +443,26 @@ function Designer({
           </select>
         </div>
 
+        <div className="field">
+          <label>Solution (on save)</label>
+          <select
+            value={solutionName}
+            onChange={(e) => setSolutionName(e.target.value)}
+            title="When set, saving or copying a system view also adds it to this unmanaged solution"
+          >
+            <option value="">
+              {solutions.length
+                ? "Don't add to a solution"
+                : 'Loading solutions…'}
+            </option>
+            {solutions.map((s) => (
+              <option key={s.id} value={s.uniqueName}>
+                {s.friendlyName} ({s.version})
+              </option>
+            ))}
+          </select>
+        </div>
+
         {tableName && (
           <div className="field" style={{ minWidth: 0 }}>
             <label>&nbsp;</label>
@@ -403,9 +495,50 @@ function Designer({
               <button onClick={reloadView} disabled={loading} title="Discard local changes and fetch the latest view from Dataverse">
                 ↻ Reload view
               </button>
-              <button onClick={copyView} disabled={loading} title="Create a new view from the current FetchXML & layout">
-                ⧉ Copy to new view
+              <button
+                onClick={renameView}
+                disabled={loading}
+                title={
+                  view.kind === 'system'
+                    ? 'Rename this view (publishes the table)'
+                    : 'Rename this personal view'
+                }
+              >
+                ✎ Rename
               </button>
+              <button
+                onClick={() => copyView(view.kind)}
+                disabled={loading}
+                title={
+                  view.kind === 'system'
+                    ? 'Create a new system view from the current FetchXML & layout'
+                    : 'Create a new personal view from the current FetchXML & layout'
+                }
+              >
+                ⧉ Copy to new {view.kind} view
+              </button>
+              {view.kind === 'system' && (
+                <button
+                  onClick={() => copyView('personal')}
+                  disabled={loading}
+                  title="Create a personal (private) view from the current FetchXML & layout — no publish needed"
+                >
+                  👤 Copy as personal view
+                </button>
+              )}
+              {view.kind === 'system' && (
+                <button
+                  onClick={addToSolution}
+                  disabled={loading || !solutionName}
+                  title={
+                    solutionName
+                      ? 'Add this view to the selected solution (no re-save)'
+                      : 'Pick a solution first to enable this'
+                  }
+                >
+                  ➕ Add to solution
+                </button>
+              )}
             </div>
           </div>
         )}

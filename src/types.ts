@@ -22,6 +22,14 @@ export interface SystemUser {
   email: string
 }
 
+/** An unmanaged solution a system view can be added to. */
+export interface SolutionInfo {
+  id: string
+  uniqueName: string
+  friendlyName: string
+  version: string
+}
+
 export type ViewKind = 'system' | 'personal'
 
 export interface ViewInfo {

@@ -1,5 +1,6 @@
 import type {
   AttributeInfo,
+  SolutionInfo,
   SystemUser,
   TableInfo,
   ViewInfo,
@@ -113,6 +114,42 @@ export class DataverseClient {
       domainName: (u.domainname as string) || '',
       email: (u.internalemailaddress as string) || '',
     }))
+  }
+
+  // --- Solutions ------------------------------------------------------------
+
+  /** Unmanaged, visible solutions a system view can be added to. */
+  async getSolutions(): Promise<SolutionInfo[]> {
+    const select = '$select=solutionid,uniquename,friendlyname,version'
+    const filter = '$filter=ismanaged eq false and isvisible eq true'
+    const data = await this.request<{ value: any[] }>(
+      `/solutions?${select}&${filter}&$orderby=friendlyname`,
+    )
+    return data.value
+      .map((s) => ({
+        id: s.solutionid as string,
+        uniqueName: s.uniquename as string,
+        friendlyName: (s.friendlyname as string) || (s.uniquename as string),
+        version: s.version as string,
+      }))
+      // 'Active' is the internal default-solution alias; not a real target.
+      .filter((s) => s.uniqueName !== 'Active')
+  }
+
+  /** Add a system view (savedquery, component type 26) to an unmanaged solution. */
+  async addViewToSolution(
+    viewId: string,
+    solutionUniqueName: string,
+  ): Promise<void> {
+    await this.request('/AddSolutionComponent', {
+      method: 'POST',
+      body: JSON.stringify({
+        ComponentId: viewId,
+        ComponentType: 26, // Saved Query
+        SolutionUniqueName: solutionUniqueName,
+        AddRequiredComponents: false,
+      }),
+    })
   }
 
   // --- Views ----------------------------------------------------------------
@@ -242,6 +279,15 @@ export class DataverseClient {
         fetchxml: view.fetchXml,
         layoutxml: view.layoutXml,
       }),
+    })
+  }
+
+  /** Rename a view (changes only the `name`; leaves fetch/layout untouched). */
+  async renameView(view: ViewInfo, name: string): Promise<void> {
+    const entitySet = view.kind === 'system' ? 'savedqueries' : 'userqueries'
+    await this.request(`/${entitySet}(${view.id})`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
     })
   }
 
